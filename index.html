@@ -46,7 +46,6 @@
       .print-img {
         max-width: 100%;
         page-break-inside: avoid;
-        margin-bottom: 20px;
         box-shadow: none !important;
         border: none !important;
       }
@@ -107,6 +106,9 @@
       const [croppedImages, setCroppedImages] = useState([]); // [{ pageNum: number, url: string }]
       const [isProcessing, setIsProcessing] = useState(false);
       const [progress, setProgress] = useState(0);
+
+      // 余白設定用の状態管理 (初期値16px)
+      const [imageSpacing, setImageSpacing] = useState(16);
 
       const previewCanvasRef = useRef(null);
       const overlayRef = useRef(null);
@@ -438,14 +440,30 @@
                   )}
                 </button>
 
-                {/* 印刷（PDF保存）ボタン */}
+                {/* 印刷（PDF保存）領域＆余白スライダー */}
                 {croppedImages.length > 0 && !isProcessing && (
-                  <button
-                    onClick={() => window.print()}
-                    className="flex items-center font-medium py-2 px-5 rounded-lg bg-green-600 hover:bg-green-700 text-white transition-all shadow-sm"
-                  >
-                    <Icon name="printer" size={18} className="mr-2" /> 印刷 / PDF保存
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {/* 余白調整スライダー */}
+                    <div className="hidden sm:flex items-center space-x-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200">
+                      <span className="text-sm text-gray-600 font-medium whitespace-nowrap">余白</span>
+                      <input 
+                        type="range" 
+                        min="0" 
+                        max="100" 
+                        value={imageSpacing} 
+                        onChange={(e) => setImageSpacing(Number(e.target.value))}
+                        className="w-20 md:w-24 accent-blue-600"
+                      />
+                      <span className="text-xs text-gray-500 w-8 text-right tabular-nums">{imageSpacing}px</span>
+                    </div>
+
+                    <button
+                      onClick={() => window.print()}
+                      className="flex items-center font-medium py-2 px-5 rounded-lg bg-green-600 hover:bg-green-700 text-white transition-all shadow-sm"
+                    >
+                      <Icon name="printer" size={18} className="mr-2" /> 印刷 / PDF保存
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -525,10 +543,14 @@
                 </div>
               )}
 
-              {/* 結果の画像リスト */}
-              <div className="flex flex-col gap-4 pb-20 md:pb-0">
+              {/* 結果の画像リスト (スライダーで間隔調整) */}
+              <div className="flex flex-col pb-20 md:pb-0">
                 {croppedImages.map((img, index) => (
-                  <div key={index} className="relative group">
+                  <div 
+                    key={index} 
+                    className="relative group" 
+                    style={{ marginBottom: `${imageSpacing}px` }}
+                  >
                     <span className="no-print absolute -top-2 -left-2 bg-gray-800 text-white text-xs font-bold px-2 py-1 rounded-md shadow-sm opacity-80 z-10">
                       P.{img.pageNum}
                     </span>
