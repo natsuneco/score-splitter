@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>バンドスコア パート切り抜きツール</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  
+  <!-- Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- PDF.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script>
+    // PDF.jsのWorkerを設定
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  </script>
+
+  <style>
+    /* 印刷時のスタイル定義。結果領域のみを印刷し、他のUIを隠す */
+    @media print {
+      /* 印刷時に途切れないよう、すべての親要素の高さ制限とスクロール制限を解除 */
+      html, body, #root, #root > div, main {
+        height: auto !important;
+        overflow: visible !important;
+        background: white;
+        color: black;
+      }
+      .no-print { display: none !important; }
+      .print-container {
+        width: 100% !important;
+        max-width: none !important;
+        height: auto !important;
+        overflow: visible !important;
+        border: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        display: block !important;
+      }
+      .print-img {
+        max-width: 100%;
+        page-break-inside: avoid;
+        margin-bottom: 20px;
+        box-shadow: none !important;
+        border: none !important;
+      }
+    }
+    
+    /* スクロールバーのカスタマイズ */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f1f1; 
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #c1c1c1; 
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #a8a8a8; 
+    }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900 h-screen overflow-hidden">
+  <div id="root" class="h-full"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    // --- アイコンコンポーネント ---
+    const Icon = ({ name, size = 24, className = "" }) => {
+      const icons = {
+        upload: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>,
+        scissors: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" x2="8.12" y1="4" y2="13.88"/><line x1="14.47" x2="20" y1="14.48" y2="20"/><line x1="8.12" x2="12" y1="10.12" y2="12"/></svg>,
+        chevronLeft: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"/></svg>,
+        chevronRight: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"/></svg>,
+        printer: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>,
+        loader: <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>,
+      };
+      return <span className={`inline-block ${className}`}>{icons[name]}</span>;
+    };
+
+    // --- メインコンポーネント ---
+    const App = () => {
+      // 状態管理
+      const [pdfDoc, setPdfDoc] = useState(null);
+      const [numPages, setNumPages] = useState(0);
+      const [currentPage, setCurrentPage] = useState(1);
+      const [fileName, setFileName] = useState("");
+      
+      // 選択範囲の管理（全体共通とページ個別）
+      const [globalSelection, setGlobalSelection] = useState(null); // {x, y, width, height}
+      const [pageSelections, setPageSelections] = useState({}); // { [pageNum]: {x, y, width, height} }
+      const [customPages, setCustomPages] = useState({}); // { [pageNum]: boolean }
+      
+      const [isSelecting, setIsSelecting] = useState(false);
+      const [startPos, setStartPos] = useState({ x: 0, y: 0 });
+      
+      const [croppedImages, setCroppedImages] = useState([]); // [{ pageNum: number, url: string }]
+      const [isProcessing, setIsProcessing] = useState(false);
+      const [progress, setProgress] = useState(0);
+
+      const previewCanvasRef = useRef(null);
+      const overlayRef = useRef(null);
+
+      // 解像度を上げて綺麗に切り抜くための固定スケール
+      const RENDER_SCALE = 2.0;
+
+      // 現在表示すべき選択枠（個別設定が有効なら個別のもの、そうでなければ共通のもの）
+      const activeSelection = customPages[currentPage] ? pageSelections[currentPage] : globalSelection;
+
+      // 切り出し可能な状態か判定
+      const canCrop = globalSelection !== null || Object.keys(pageSelections).some(page => customPages[page] && pageSelections[page]);
+
+      // ファイル選択処理
+      const handleFileChange = (e) => {
+        const file = e.target.files[0];
+        if (file && file.type === 'application/pdf') {
+          setFileName(file.name);
+          const fileReader = new FileReader();
+          fileReader.onload = async function() {
+            const typedarray = new Uint8Array(this.result);
+            try {
+              const pdf = await window.pdfjsLib.getDocument(typedarray).promise;
+              setPdfDoc(pdf);
+              setNumPages(pdf.numPages);
+              setCurrentPage(1);
+              
+              // 状態リセット
+              setGlobalSelection(null);
+              setPageSelections({});
+              setCustomPages({});
+              croppedImages.forEach(img => URL.revokeObjectURL(img.url));
+              setCroppedImages([]);
+            } catch (err) {
+              alert("PDFの読み込みに失敗しました。パスワード保護などがかかっていないか確認してください。");
+              console.error(err);
+            }
+          };
+          fileReader.readAsArrayBuffer(file);
+        }
+      };
+
+      // PDFページの描画処理
+      useEffect(() => {
+        if (!pdfDoc) return;
+        
+        let isCancelled = false;
+
+        const renderPage = async () => {
+          try {
+            const page = await pdfDoc.getPage(currentPage);
+            const viewport = page.getViewport({ scale: RENDER_SCALE });
+            const canvas = previewCanvasRef.current;
+            if (!canvas || isCancelled) return;
+            
+            const context = canvas.getContext('2d');
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+
+            const renderContext = {
+              canvasContext: context,
+              viewport: viewport
+            };
+            await page.render(renderContext).promise;
+          } catch (error) {
+            console.error("Page render error:", error);
+          }
+        };
+
+        renderPage();
+
+        return () => {
+          isCancelled = true;
+        };
+      }, [pdfDoc, currentPage]);
+
+      // --- マウスによる矩形選択のハンドラ ---
+      const handleMouseDown = (e) => {
+        const rect = overlayRef.current.getBoundingClientRect();
+        const x = (e.clientX - rect.left) / rect.width;
+        const y = (e.clientY - rect.top) / rect.height;
+        setStartPos({ x, y });
+        
+        const initialSel = { x, y, width: 0, height: 0 };
+        if (customPages[currentPage]) {
+          setPageSelections(prev => ({ ...prev, [currentPage]: initialSel }));
+        } else {
+          setGlobalSelection(initialSel);
+        }
+        setIsSelecting(true);
+      };
+
+      const handleMouseMove = (e) => {
+        if (!isSelecting) return;
+        const rect = overlayRef.current.getBoundingClientRect();
+        
+        let currentX = Math.max(0, Math.min(e.clientX - rect.left, rect.width)) / rect.width;
+        let currentY = Math.max(0, Math.min(e.clientY - rect.top, rect.height)) / rect.height;
+
+        const newX = Math.min(startPos.x, currentX);
+        const newY = Math.min(startPos.y, currentY);
+        const newWidth = Math.abs(currentX - startPos.x);
+        const newHeight = Math.abs(currentY - startPos.y);
+
+        const newSel = { x: newX, y: newY, width: newWidth, height: newHeight };
+        
+        if (customPages[currentPage]) {
+          setPageSelections(prev => ({ ...prev, [currentPage]: newSel }));
+        } else {
+          setGlobalSelection(newSel);
+        }
+      };
+
+      const handleMouseUp = () => {
+        if (!isSelecting) return;
+        setIsSelecting(false);
+        const rect = overlayRef.current.getBoundingClientRect();
+        
+        const isCustom = customPages[currentPage];
+        const currentSel = isCustom ? pageSelections[currentPage] : globalSelection;
+
+        // 選択領域が小さすぎる場合はクリア
+        if (currentSel && (currentSel.width * rect.width < 10 || currentSel.height * rect.height < 10)) {
+          if (isCustom) {
+            setPageSelections(prev => {
+              const next = { ...prev };
+              delete next[currentPage];
+              return next;
+            });
+          } else {
+            setGlobalSelection(null);
+          }
+        }
+      };
+
+      const getCanvasBlobUrl = (canvas) => {
+        return new Promise((resolve) => {
+          canvas.toBlob((blob) => {
+            resolve(URL.createObjectURL(blob));
+          }, 'image/png');
+        });
+      };
+
+      // --- 切り出し実行処理 ---
+      const executeCrop = async () => {
+        if (!pdfDoc || !canCrop) return;
+        
+        setIsProcessing(true);
+        // 古い画像のメモリ解放
+        croppedImages.forEach(img => URL.revokeObjectURL(img.url));
+        setCroppedImages([]);
+        
+        const images = [];
+
+        try {
+          for (let i = 1; i <= numPages; i++) {
+            // 現在のページに適用する選択範囲を決定
+            const sel = (customPages[i] && pageSelections[i]) ? pageSelections[i] : globalSelection;
+            
+            // 選択範囲がない（無効な）ページはスキップ
+            if (!sel || sel.width === 0 || sel.height === 0) {
+              continue;
+            }
+
+            await new Promise(resolve => setTimeout(resolve, 0));
+            setProgress(Math.round((i / numPages) * 100));
+            
+            const page = await pdfDoc.getPage(i);
+            const viewport = page.getViewport({ scale: RENDER_SCALE });
+
+            const tempCanvas = document.createElement('canvas');
+            const tempCtx = tempCanvas.getContext('2d');
+            tempCanvas.width = viewport.width;
+            tempCanvas.height = viewport.height;
+
+            const renderContext = {
+              canvasContext: tempCtx,
+              viewport: viewport,
+            };
+            await page.render(renderContext).promise;
+
+            const cropX = viewport.width * sel.x;
+            const cropY = viewport.height * sel.y;
+            const cropW = viewport.width * sel.width;
+            const cropH = viewport.height * sel.height;
+
+            const cropCanvas = document.createElement('canvas');
+            const cropCtx = cropCanvas.getContext('2d');
+            cropCanvas.width = cropW;
+            cropCanvas.height = cropH;
+
+            cropCtx.fillStyle = '#ffffff';
+            cropCtx.fillRect(0, 0, cropCanvas.width, cropCanvas.height);
+
+            cropCtx.drawImage(
+              tempCanvas,
+              cropX, cropY, cropW, cropH,
+              0, 0, cropW, cropH
+            );
+
+            const url = await getCanvasBlobUrl(cropCanvas);
+            images.push({ pageNum: i, url });
+            
+            tempCanvas.width = 0;
+            cropCanvas.width = 0;
+          }
+          
+          setCroppedImages(images);
+        } catch (error) {
+          console.error("Cropping error:", error);
+          alert("切り出し処理中にエラーが発生しました。");
+        } finally {
+          setIsProcessing(false);
+          setProgress(0);
+        }
+      };
+
+      return (
+        <div className="flex flex-col h-full w-full">
+          
+          {/* ヘッダーエリア */}
+          <header className="no-print bg-white shadow-sm border-b border-gray-200 px-4 py-3 flex flex-wrap gap-4 items-center justify-between shrink-0 z-10">
+            <div className="flex items-center space-x-4">
+              <h1 className="text-xl font-bold text-gray-800 hidden sm:block">✂️ バンドスコア パート切り抜き</h1>
+              
+              <label className="cursor-pointer bg-blue-50 hover:bg-blue-100 text-blue-600 font-medium py-2 px-4 rounded-lg flex items-center transition-colors border border-blue-200">
+                <Icon name="upload" size={18} className="mr-2" />
+                <span>{fileName ? "別のPDFを選択" : "PDFを選択"}</span>
+                <input type="file" accept="application/pdf" className="hidden" onChange={handleFileChange} />
+              </label>
+            </div>
+
+            {pdfDoc && (
+              <div className="flex flex-wrap items-center gap-4">
+                
+                {/* ページ移動と個別指定トグル */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center bg-gray-100 rounded-lg p-1 border border-gray-200">
+                    <button 
+                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))} 
+                      disabled={currentPage === 1 || isProcessing}
+                      className="p-1.5 rounded hover:bg-white disabled:opacity-40 transition-colors"
+                      title="前のページ"
+                    >
+                      <Icon name="chevronLeft" size={20} />
+                    </button>
+                    <span className="text-sm font-medium px-3 tabular-nums w-20 text-center">
+                      {currentPage} / {numPages}
+                    </span>
+                    <button 
+                      onClick={() => setCurrentPage(p => Math.max(1, Math.min(numPages, p + 1)))} 
+                      disabled={currentPage === numPages || isProcessing}
+                      className="p-1.5 rounded hover:bg-white disabled:opacity-40 transition-colors"
+                      title="次のページ"
+                    >
+                      <Icon name="chevronRight" size={20} />
+                    </button>
+                  </div>
+
+                  <label 
+                    className={`flex items-center space-x-2 text-sm cursor-pointer px-3 py-2 rounded-lg border transition-colors select-none
+                      ${customPages[currentPage] 
+                        ? 'bg-orange-50 border-orange-300 text-orange-700 font-bold' 
+                        : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'}`}
+                  >
+                    <input 
+                      type="checkbox" 
+                      className="rounded text-orange-600 focus:ring-orange-500 w-4 h-4 cursor-pointer"
+                      checked={!!customPages[currentPage]}
+                      onChange={() => setCustomPages(prev => ({...prev, [currentPage]: !prev[currentPage]}))}
+                    />
+                    <span>このページは個別指定</span>
+                  </label>
+                </div>
+
+                {/* 切り出し実行ボタン */}
+                <button
+                  onClick={executeCrop}
+                  disabled={!canCrop || isProcessing}
+                  className={`flex items-center font-medium py-2 px-5 rounded-lg transition-all shadow-sm
+                    ${(!canCrop || isProcessing) 
+                      ? 'bg-gray-200 text-gray-400 cursor-not-allowed' 
+                      : 'bg-blue-600 hover:bg-blue-700 text-white hover:shadow-md'}`}
+                >
+                  {isProcessing ? (
+                    <><Icon name="loader" size={18} className="mr-2 animate-spin" /> 切り出し中...</>
+                  ) : (
+                    <><Icon name="scissors" size={18} className="mr-2" /> 切り出し実行</>
+                  )}
+                </button>
+
+                {/* 印刷（PDF保存）ボタン */}
+                {croppedImages.length > 0 && !isProcessing && (
+                  <button
+                    onClick={() => window.print()}
+                    className="flex items-center font-medium py-2 px-5 rounded-lg bg-green-600 hover:bg-green-700 text-white transition-all shadow-sm"
+                  >
+                    <Icon name="printer" size={18} className="mr-2" /> 印刷 / PDF保存
+                  </button>
+                )}
+              </div>
+            )}
+          </header>
+
+          {/* メインコンテンツエリア */}
+          <main className="flex-1 flex flex-col md:flex-row overflow-hidden">
+            
+            {/* 左ペイン：PDFプレビューと選択領域 */}
+            <div className="no-print flex-1 bg-gray-200/50 overflow-auto p-4 md:p-8 flex justify-center items-start relative">
+              {!pdfDoc ? (
+                <div className="flex flex-col items-center justify-center h-full text-gray-400 max-w-md text-center">
+                  <div className="bg-white p-6 rounded-full shadow-sm mb-4">
+                    <Icon name="upload" size={48} className="text-blue-400" />
+                  </div>
+                  <h2 className="text-xl font-bold text-gray-600 mb-2">PDFファイルを読み込んでください</h2>
+                  <p className="text-sm">スコアの1ページ目が表示されたら、マウスでドラッグして自分のパートの段を囲みます。</p>
+                </div>
+              ) : (
+                <div className="relative inline-block shadow-xl bg-white select-none">
+                  <canvas ref={previewCanvasRef} className="block w-full h-auto" />
+                  
+                  <div
+                    ref={overlayRef}
+                    className="absolute inset-0 cursor-crosshair z-10"
+                    onMouseDown={handleMouseDown}
+                    onMouseMove={handleMouseMove}
+                    onMouseUp={handleMouseUp}
+                    onMouseLeave={handleMouseUp}
+                  >
+                    {/* 個別指定モードか共通モードかで枠の色を変える */}
+                    {activeSelection && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: `${activeSelection.x * 100}%`,
+                          top: `${activeSelection.y * 100}%`,
+                          width: `${activeSelection.width * 100}%`,
+                          height: `${activeSelection.height * 100}%`,
+                        }}
+                        className={`border-2 pointer-events-none shadow-[0_0_0_9999px_rgba(0,0,0,0.4)] ${
+                          customPages[currentPage] 
+                            ? 'border-orange-500 bg-orange-500/20' 
+                            : 'border-blue-600 bg-blue-500/20'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 右ペイン：切り出し結果表示領域 */}
+            <div className={`print-container w-full md:w-5/12 lg:w-1/3 bg-white border-l border-gray-200 overflow-y-auto p-4 md:p-6
+              ${(croppedImages.length > 0 || isProcessing) ? 'block' : 'hidden md:flex flex-col justify-center'}`}>
+              
+              {isProcessing && (
+                <div className="no-print h-full flex flex-col items-center justify-center text-blue-600">
+                  <Icon name="loader" size={48} className="animate-spin mb-4" />
+                  <p className="font-bold text-lg mb-2">切り出し処理中...</p>
+                  <div className="w-64 bg-gray-200 rounded-full h-2.5 mb-2 overflow-hidden">
+                    <div className="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style={{ width: `${progress}%` }}></div>
+                  </div>
+                  <p className="text-sm font-medium">{progress}% 完了</p>
+                </div>
+              )}
+
+              {!isProcessing && croppedImages.length === 0 && pdfDoc && (
+                <div className="no-print text-gray-400 flex flex-col items-center text-center px-4">
+                  <Icon name="scissors" size={48} className="mb-4 text-gray-300" />
+                  <p className="text-gray-500 font-medium mb-1">範囲を選択して切り出し</p>
+                  <p className="text-sm">プレビュー領域をドラッグして枠を作り、上の「切り出し実行」ボタンを押してください。</p>
+                </div>
+              )}
+
+              {/* 結果の画像リスト */}
+              <div className="flex flex-col gap-4 pb-20 md:pb-0">
+                {croppedImages.map((img, index) => (
+                  <div key={index} className="relative group">
+                    <span className="no-print absolute -top-2 -left-2 bg-gray-800 text-white text-xs font-bold px-2 py-1 rounded-md shadow-sm opacity-80 z-10">
+                      P.{img.pageNum}
+                    </span>
+                    <img 
+                      src={img.url} 
+                      alt={`Page ${img.pageNum} crop`} 
+                      className="print-img w-full shadow-md border border-gray-200 bg-white" 
+                    />
+                  </div>
+                ))}
+              </div>
+
+            </div>
+          </main>
+        </div>
+      );
+    };
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
